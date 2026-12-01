@@ -58,6 +58,7 @@ routes do not create workstreams.
 | [`setup-kstack`](skills/setup-kstack/) | Interactively discovers and validates Pi model assignments, previews a user-level `kstack.json` update, and writes it only after approval. |
 | [`tdd`](skills/tdd/) | Makes a cheap failing-before / passing-after regression check before fixing a bug, and skips a new test when the path is expensive or unclear. |
 | [`teach`](skills/teach/) | Explains a change or subsystem plainly by running `how` and `why`, then weaving the results into one conversational account. Explicit invocation only. |
+| [`socratic-tutor`](skills/socratic-tutor/) | Structured Socratic tutoring (from Jane Street's `agent_skills`) using diagnostic placement, a 0–5 skill map, one question at a time, spaced review, and a final assessment. |
 | [`thermo-nuclear-code-quality-review`](skills/thermo-nuclear-code-quality-review/) | Extremely strict maintainability review for abstraction quality, giant files, and spaghetti-condition growth. Explicit-only. |
 
 ## Standalone shell tools
