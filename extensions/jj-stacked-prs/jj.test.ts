@@ -169,6 +169,65 @@ describe("jj adapters", () => {
 		await assert.rejects(() => adapter.rebaseWorkingCopy(".", "x".repeat(10_000)), /commit id/);
 	});
 
+	it("lists only the requested remote bookmarks with one exact pattern per name", async () => {
+		const calls: string[][] = [];
+		const adapter = createJjAdapter(async (argv) => {
+			calls.push([...argv]);
+			return { kind: "ok", code: 0, stdout: "feat1\tabc\nunrelated\t123\n", stderr: "" };
+		});
+		// This covers argument escaping only. Plain-text `self.name()` renders names that need
+		// revset quoting in quoted form, so such rows do not match by raw name.
+		const rows = await adapter.listRemoteBookmarks(".", "origin", ["feat1", 'fe"at2']);
+		assert.deepEqual(rows, [{ name: "feat1", commitId: "abc" }]);
+		assert.equal(calls.length, 1);
+		const argv = calls[0];
+		const template = argv[argv.indexOf("-T") + 1];
+		assert.deepEqual(argv, [
+			"jj",
+			"bookmark",
+			"list",
+			"--no-pager",
+			"--remote",
+			"origin",
+			"-T",
+			template,
+			'exact:"feat1"',
+			'exact:"fe\\"at2"',
+		]);
+		assert.match(template, /self\.remote\(\)/);
+	});
+
+	it("does not run jj for an empty remote bookmark request", async () => {
+		let calls = 0;
+		const adapter = createJjAdapter(async () => {
+			calls++;
+			return { kind: "ok", code: 0, stdout: "", stderr: "" };
+		});
+		assert.deepEqual(await adapter.listRemoteBookmarks(".", "origin", []), []);
+		assert.equal(calls, 0);
+	});
+
+	it("rejects invalid, duplicate, or too many remote bookmark names before running jj", async () => {
+		let calls = 0;
+		const adapter = createJjAdapter(async () => {
+			calls++;
+			return { kind: "ok", code: 0, stdout: "", stderr: "" };
+		});
+		await assert.rejects(() => adapter.listRemoteBookmarks(".", "origin", [""]), /Invalid bookmark/);
+		await assert.rejects(() => adapter.listRemoteBookmarks(".", "origin", ["a\nb"]), /Invalid bookmark/);
+		await assert.rejects(() => adapter.listRemoteBookmarks(".", "origin", ["a", "a"]), /Duplicate/);
+		await assert.rejects(
+			() =>
+				adapter.listRemoteBookmarks(
+					".",
+					"origin",
+					Array.from({ length: 51 }, (_, index) => `b${index}`),
+				),
+			/at most 50/,
+		);
+		assert.equal(calls, 0);
+	});
+
 	it("does not treat this repository's current trunk as a fixture", () => {
 		const commits = parseStackCommits(
 			'{"change_id":"aaa","commit_id":"111","subject":"feat","empty":false,"conflict":false,"divergent":false,"merge":false,"bookmarks":["feat1"],"remote_bookmarks":[],"parents":["independent-trunk"]}',
