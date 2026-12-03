@@ -296,7 +296,12 @@ async function inspectLocalStack(
 		return { ok: false, error: "Navigation metadata is incomplete." };
 	let openPrs: OpenPullRequest[];
 	try {
-		openPrs = await deps.gateway.listOpenPrs(repository, cwd, deps.signal);
+		openPrs = await deps.gateway.listOpenPrs(
+			repository,
+			entries.map((entry) => entry.bookmark),
+			cwd,
+			deps.signal,
+		);
 	} catch (error) {
 		return { ok: false, error: errorMessage(error) };
 	}

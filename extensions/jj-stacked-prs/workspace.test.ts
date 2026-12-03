@@ -112,8 +112,19 @@ for (const colocated of [true, false]) {
 					if (argv[0] !== "gh") return run(argv, options);
 					githubCalls.push([...argv]);
 					assert.equal(argv[1], "api");
-					assert.ok(argv.includes("/repos/acme/widgets") || argv.includes("/repos/acme/widgets/pulls"));
-					return { kind: "ok", code: 0, stdout: argv.includes("/repos/acme/widgets") ? "main\n" : "", stderr: "" };
+					if (argv.includes("/repos/acme/widgets")) {
+						return { kind: "ok", code: 0, stdout: "main\n", stderr: "" };
+					}
+					assert.equal(argv[2], "graphql");
+					assert.ok(argv.includes(`h0=${bookmark}`));
+					return {
+						kind: "ok",
+						code: 0,
+						stdout: JSON.stringify({
+							data: { repository: { h0: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+						}),
+						stderr: "",
+					};
 				};
 				const planned = await planStack(
 					{ cwd, top: bookmark, remote: "origin" },
@@ -203,6 +214,23 @@ test("round-trips, pushes, and plans bookmarks needing revset quoting against re
 			}
 			if (argv[1] === "api" && argv[2]?.includes("/stacks?")) {
 				return { kind: "ok", code: 0, stdout: "[]", stderr: "" };
+			}
+			if (argv[1] === "api" && argv[2] === "graphql") {
+				for (const [index, name] of weirdNames.entries()) {
+					assert.ok(argv.includes(`h${index}=${name}`), `expected h${index}=${name} in ${JSON.stringify(argv)}`);
+				}
+				return {
+					kind: "ok",
+					code: 0,
+					stdout: JSON.stringify({
+						data: {
+							repository: Object.fromEntries(
+								weirdNames.map((_, index) => [`h${index}`, { pageInfo: { hasNextPage: false }, nodes: [] }]),
+							),
+						},
+					}),
+					stderr: "",
+				};
 			}
 			return { kind: "ok", code: 0, stdout: argv.includes("/repos/acme/widgets") ? "main\n" : "", stderr: "" };
 		};

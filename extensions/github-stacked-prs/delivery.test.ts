@@ -260,6 +260,38 @@ describe("GitHub stack publication", () => {
 		});
 	});
 
+	it("scopes open PR reads to the manifest slices and keeps plan IDs stable across unrelated open PRs", async () => {
+		const requests: Array<readonly string[]> = [];
+		const stack: VerifiedStackManifest = { repositoryRoot: "/repo", manifest };
+		const planIdFor = async (backing: readonly OpenPullRequest[]) => {
+			const { exec } = execFixture();
+			const planned = await planGitHubPublication({
+				stack,
+				remote: "origin",
+				ready: false,
+				exec,
+				gateway: gateway({
+					listOpenPrs: async (_repo, heads) => {
+						requests.push(heads);
+						return backing.filter((pr) => heads.includes(pr.headRef));
+					},
+					getRemoteBranchSha: async () => local,
+				}),
+			});
+			assert.equal(planned.ok, true);
+			return planned.ok ? planned.plan.planId : "";
+		};
+		const unrelated: OpenPullRequest = {
+			...existingPr,
+			number: 99,
+			headRef: "other/branch",
+			headCommitId: remoteHead,
+		};
+		const base = await planIdFor([existingPr]);
+		assert.deepEqual(requests, [["kstack/one"]]);
+		assert.equal(await planIdFor([existingPr, unrelated]), base);
+	});
+
 	it("holds the publication lock through a deferred push and blocks a contender", async () => {
 		const fixture = execFixture({}, { deferPush: true });
 		const lock = publicationLockFixture();

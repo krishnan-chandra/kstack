@@ -1,3 +1,4 @@
+import { mapWithConcurrencyLimit } from "./concurrency.ts";
 import type { ExecFn, ExecFnResult } from "./git-exec.ts";
 import { GitHubError, isGitHubIndeterminate, runGitHubMutation } from "./github-command.ts";
 import { asRecord } from "./narrow.ts";
@@ -49,6 +50,9 @@ const DEFAULT_LIMITS: GithubLimits = {
 };
 const SHA = /^[0-9a-f]{40}$/i;
 const ZERO_OID = "0".repeat(40);
+const MAX_OPEN_PR_HEADS = 100;
+const GRAPHQL_HEAD_BATCH_SIZE = 50;
+const OPEN_PR_FALLBACK_CONCURRENCY = 4;
 const UPDATE_REFS_MUTATION =
 	"mutation($repositoryId:ID!,$name:GitRefname!,$beforeOid:GitObjectID!,$afterOid:GitObjectID!){updateRefs(input:{repositoryId:$repositoryId,refUpdates:[{name:$name,beforeOid:$beforeOid,afterOid:$afterOid}]}){clientMutationId}}";
 const REPOSITORY_NAME = /^[^/\s]+\/[^/\s]+$/;
@@ -353,7 +357,13 @@ export type DeleteRemoteBranchResult =
 
 export interface GitHubGateway {
 	getDefaultBranch(repo: GitHubRepository, cwd: string, signal?: AbortSignal): Promise<string>;
-	listOpenPrs(repo: GitHubRepository, cwd: string, signal?: AbortSignal): Promise<OpenPullRequest[]>;
+	/** Lists open pull requests whose head ref matches one of the requested repository branches. */
+	listOpenPrs(
+		repo: GitHubRepository,
+		heads: readonly string[],
+		cwd: string,
+		signal?: AbortSignal,
+	): Promise<OpenPullRequest[]>;
 	listPrsForHead(repo: GitHubRepository, head: string, cwd: string, signal?: AbortSignal): Promise<OpenPullRequest[]>;
 	getAuthenticatedUser(cwd: string, signal?: AbortSignal): Promise<string | undefined>;
 	getPrStatus(repo: GitHubRepository, prNumber: number, cwd: string, signal?: AbortSignal): Promise<NavigationStatus>;
@@ -440,11 +450,40 @@ export function createGitHubGateway(run: ExecFn): GitHubGateway {
 			if (!branch) throw new GitHubError(`Could not read default branch for ${repo.owner}/${repo.repo}.`);
 			return branch;
 		},
-		async listOpenPrs(repo, cwd, signal) {
-			return listPulls(run, repo, cwd, "open", signal);
+		async listOpenPrs(repo, heads, cwd, signal) {
+			const requested = new Set<string>();
+			for (const head of heads) {
+				assertRefName(head);
+				requested.add(head);
+			}
+			if (requested.size === 0) return [];
+			if (requested.size > MAX_OPEN_PR_HEADS) {
+				throw new GitHubError(
+					`Open PR lookup accepts at most ${MAX_OPEN_PR_HEADS} unique head branches; got ${requested.size}.`,
+				);
+			}
+			const uniqueHeads = [...requested];
+			const nodes: BoundaryValue[] = [];
+			const overflowedHeads: string[] = [];
+			for (let offset = 0; offset < uniqueHeads.length; offset += GRAPHQL_HEAD_BATCH_SIZE) {
+				const batch = uniqueHeads.slice(offset, offset + GRAPHQL_HEAD_BATCH_SIZE);
+				const batchResult = await queryOpenPrsBatch(run, repo, batch, cwd, signal);
+				nodes.push(...batchResult.nodes);
+				overflowedHeads.push(...batchResult.overflowedHeads);
+			}
+			const prs = normalizeOpenPrItems(nodes, repo);
+			if (overflowedHeads.length > 0) {
+				const fallbackLists = await mapWithConcurrencyLimit(overflowedHeads, OPEN_PR_FALLBACK_CONCURRENCY, (head) =>
+					listPulls(run, repo, cwd, "open", head, signal),
+				);
+				for (const list of fallbackLists) {
+					prs.push(...list);
+				}
+			}
+			return prs.filter((pr) => requested.has(pr.headRef));
 		},
 		async listPrsForHead(repo, head, cwd, signal) {
-			const prs = await listPulls(run, repo, cwd, "all", signal, head);
+			const prs = await listPulls(run, repo, cwd, "all", head, signal);
 			return prs.filter((pr) => pr.headRef === head);
 		},
 		async getAuthenticatedUser(cwd, signal) {
@@ -677,7 +716,10 @@ export function createGitHubGateway(run: ExecFn): GitHubGateway {
 }
 
 export function parseOpenPrs(text: string, repo: GitHubRepository): OpenPullRequest[] {
-	const items = decodeJsonSequence(text);
+	return normalizeOpenPrItems(decodeJsonSequence(text), repo);
+}
+
+function normalizeOpenPrItems(items: readonly BoundaryValue[], repo: GitHubRepository): OpenPullRequest[] {
 	const expected = `${repo.owner}/${repo.repo}`.toLowerCase();
 	const prs: OpenPullRequest[] = [];
 	for (const item of items) {
@@ -783,15 +825,66 @@ export function parsePrStatus(text: string, prNumber: number): NavigationStatus 
 	return record.state;
 }
 
+async function queryOpenPrsBatch(
+	run: ExecFn,
+	repo: GitHubRepository,
+	heads: readonly string[],
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<{ nodes: BoundaryValue[]; overflowedHeads: string[] }> {
+	const varDecls = ["$owner:String!", "$name:String!", ...heads.map((_, index) => `$h${index}:String!`)].join(",");
+	const fields = heads
+		.map(
+			(_, index) =>
+				`h${index}:pullRequests(states:[OPEN],headRefName:$h${index},first:100){pageInfo{hasNextPage}nodes{number headRefName headCommitId:headRefOid baseRefName title isDraft url headRepository{nameWithOwner} headRepositoryOwner{login}}}`,
+		)
+		.join(" ");
+	const query = `query(${varDecls}){repository(owner:$owner,name:$name){${fields}}}`;
+	const args = ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${repo.owner}`, "-f", `name=${repo.repo}`];
+	for (const [index, head] of heads.entries()) {
+		args.push("-f", `h${index}=${head}`);
+	}
+	const result = await runGitHubMutation(run, args, { cwd, signal });
+	const root = asRecord(parseJson(result.stdout));
+	if (!root) {
+		throw new GitHubError("GitHub returned an invalid GraphQL pull request response.");
+	}
+	// Fail closed on any GraphQL error, even if partial data was returned for other aliases.
+	if (Array.isArray(root.errors) && root.errors.length > 0) {
+		const first = asRecord(root.errors[0]);
+		const message = isString(first?.message) ? first.message : "GraphQL pull request query failed";
+		throw new GitHubError(message);
+	}
+	const repository = asRecord(asRecord(root.data)?.repository);
+	if (!repository) {
+		throw new GitHubError(`Could not read open pull requests for ${repo.owner}/${repo.repo}.`);
+	}
+	const nodes: BoundaryValue[] = [];
+	const overflowedHeads: string[] = [];
+	for (const [index, head] of heads.entries()) {
+		const connection = asRecord(repository[`h${index}`]);
+		const pageInfo = asRecord(connection?.pageInfo);
+		const connectionNodes = connection?.nodes;
+		if (!connection || !pageInfo || !isBoolean(pageInfo.hasNextPage) || !Array.isArray(connectionNodes)) {
+			throw new GitHubError(`GitHub returned an invalid pull request connection for branch ${JSON.stringify(head)}.`);
+		}
+		if (pageInfo.hasNextPage) {
+			overflowedHeads.push(head);
+			continue;
+		}
+		nodes.push(...connectionNodes);
+	}
+	return { nodes, overflowedHeads };
+}
+
 async function listPulls(
 	run: ExecFn,
 	repo: GitHubRepository,
 	cwd: string,
 	state: "open" | "all",
+	headRef: string,
 	signal?: AbortSignal,
-	headRef?: string,
 ): Promise<OpenPullRequest[]> {
-	const headArgs = headRef === undefined ? [] : ["--raw-field", `head=${repo.owner}:${headRef}`];
 	const result = await runGitHubMutation(
 		run,
 		[
@@ -803,7 +896,8 @@ async function listPulls(
 			`state=${state}`,
 			"--field",
 			"per_page=100",
-			...headArgs,
+			"--raw-field",
+			`head=${repo.owner}:${headRef}`,
 			"--paginate",
 			"--jq",
 			".[] | {number, headRefName: .head.ref, headCommitId: .head.sha, baseRefName: .base.ref, title, isDraft: .draft, url: .html_url, headRepository: {nameWithOwner: .head.repo.full_name}, headRepositoryOwner: {login: .head.repo.owner.login}}",

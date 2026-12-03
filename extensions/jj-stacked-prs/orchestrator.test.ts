@@ -329,6 +329,44 @@ describe("inspect and plan", () => {
 		assert.notEqual(await planIdFor([{ name: "feat1", commitId: "changed" }, stack[1]]), base);
 	});
 
+	it("requests open PRs only for the stack's slices and keeps the plan ID stable across unrelated open PRs", async () => {
+		const requests: Array<readonly string[]> = [];
+		const planIdFor = async (backing: readonly OpenPullRequest[]) => {
+			const planned = await planStack(
+				{ cwd: "/repo", top: "feat2", remote: "origin" },
+				{
+					run: async () => ({ kind: "ok", code: 0, stdout: ".\n", stderr: "" }),
+					ui: ui(),
+					jj: fakeJj(),
+					github: fakeGithub({
+						listOpenPrs: async (_repo, heads) => {
+							requests.push(heads);
+							return backing.filter((pr) => heads.includes(pr.headRef));
+						},
+					}),
+					nativeStack: fakeNativeStack(),
+				},
+			);
+			assert.equal(planned.status, "ok", JSON.stringify(planned));
+			return planned.status === "ok" ? planned.plan.planId : "";
+		};
+		const inStack = openPrs();
+		const unrelated: OpenPullRequest = {
+			number: 999,
+			headRef: "someone/unrelated",
+			headCommitId: "zzz-commit",
+			baseRef: "main",
+			title: "unrelated",
+			draft: false,
+			url: "https://example/999",
+			headOwner: "o",
+		};
+		const base = await planIdFor(inStack);
+		assert.deepEqual(requests, [["feat1", "feat2"]]);
+		assert.equal(await planIdFor([...inStack, unrelated]), base);
+		assert.notEqual(await planIdFor([{ ...inStack[0], draft: false }, inStack[1]]), base);
+	});
+
 	it("blocks a truncated publication plan", async () => {
 		const planned = await planStack(
 			{ cwd: "/repo", top: "feat2", remote: "origin", maxStack: 1 },

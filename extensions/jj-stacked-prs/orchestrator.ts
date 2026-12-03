@@ -708,7 +708,12 @@ async function snapshotPublication(
 			: Promise.resolve(undefined);
 	const [defaultBranch, openPrs, localBookmarks, remoteBookmarks, capability] = await Promise.all([
 		github.getDefaultBranch(remote.github, options.cwd, deps.signal),
-		github.listOpenPrs(remote.github, options.cwd, deps.signal),
+		github.listOpenPrs(
+			remote.github,
+			derived.slices.map((slice) => slice.bookmark),
+			options.cwd,
+			deps.signal,
+		),
 		jj.listLocalBookmarks(options.cwd, deps.signal),
 		jj.listRemoteBookmarks(
 			options.cwd,
