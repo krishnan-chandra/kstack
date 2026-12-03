@@ -281,6 +281,54 @@ describe("inspect and plan", () => {
 		}
 	});
 
+	it("requests remote bookmarks only for the stack's slices, in stack order", async () => {
+		const requests: Array<{ remote: string; names: readonly string[] }> = [];
+		const planned = await planStack(
+			{ cwd: "/repo", top: "feat2", remote: "origin" },
+			{
+				run: async () => ({ kind: "ok", code: 0, stdout: ".\n", stderr: "" }),
+				ui: ui(),
+				jj: fakeJj({
+					listRemoteBookmarks: async (_cwd, remote, names) => {
+						requests.push({ remote, names });
+						return [];
+					},
+				}),
+				github: fakeGithub(),
+				nativeStack: fakeNativeStack(),
+			},
+		);
+		assert.equal(planned.status, "ok", JSON.stringify(planned));
+		assert.deepEqual(requests, [{ remote: "origin", names: ["feat1", "feat2"] }]);
+	});
+
+	it("keeps the plan ID stable across unrelated remote bookmarks but not in-stack changes", async () => {
+		const planIdFor = async (backing: readonly BookmarkTarget[]) => {
+			const planned = await planStack(
+				{ cwd: "/repo", top: "feat2", remote: "origin" },
+				{
+					run: async () => ({ kind: "ok", code: 0, stdout: ".\n", stderr: "" }),
+					ui: ui(),
+					jj: fakeJj({
+						// Honors the adapter contract: only rows whose names were requested.
+						listRemoteBookmarks: async (_cwd, _remote, names) => backing.filter((row) => names.includes(row.name)),
+					}),
+					github: fakeGithub(),
+					nativeStack: fakeNativeStack(),
+				},
+			);
+			assert.equal(planned.status, "ok", JSON.stringify(planned));
+			return planned.status === "ok" ? planned.plan.planId : "";
+		};
+		const stack = [
+			{ name: "feat1", commitId: "aaa-commit" },
+			{ name: "feat2", commitId: "bbb-commit" },
+		];
+		const base = await planIdFor(stack);
+		assert.equal(await planIdFor([...stack, { name: "other-branch", commitId: "zzz" }]), base);
+		assert.notEqual(await planIdFor([{ name: "feat1", commitId: "changed" }, stack[1]]), base);
+	});
+
 	it("blocks a truncated publication plan", async () => {
 		const planned = await planStack(
 			{ cwd: "/repo", top: "feat2", remote: "origin", maxStack: 1 },

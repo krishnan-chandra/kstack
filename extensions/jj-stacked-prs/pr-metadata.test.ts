@@ -44,8 +44,8 @@ describe("PR metadata evidence", () => {
 			[
 				[
 					"jj",
-					"--no-pager",
 					"log",
+					"--no-pager",
 					"-r",
 					'(bookmarks(exact:"feature-one"))..bookmarks(exact:"feature-two")',
 					"--no-graph",
@@ -54,8 +54,8 @@ describe("PR metadata evidence", () => {
 				],
 				[
 					"jj",
-					"--no-pager",
 					"diff",
+					"--no-pager",
 					"--name-only",
 					"-r",
 					'(bookmarks(exact:"feature-one"))..bookmarks(exact:"feature-two")',

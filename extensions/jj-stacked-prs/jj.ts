@@ -8,6 +8,7 @@ import type { CommandResult, ProcessRunner } from "./process.ts";
 import { parseConcatenatedJson } from "./stack.ts";
 import {
 	type BookmarkTarget,
+	DEFAULT_MAX_STACK,
 	DEFAULT_TIMEOUT_MS,
 	MAX_NAME_CHARS,
 	MAX_REVSET_CHARS,
@@ -49,7 +50,13 @@ export interface JjAdapter {
 	workingCopyStatus(cwd: string, signal?: AbortSignal): Promise<WorkingCopyStatus | undefined>;
 	rebaseWorkingCopy(cwd: string, commitId: string, signal?: AbortSignal): Promise<void>;
 	listLocalBookmarks(cwd: string, signal?: AbortSignal): Promise<BookmarkTarget[]>;
-	listRemoteBookmarks(cwd: string, remote: string, signal?: AbortSignal): Promise<BookmarkTarget[]>;
+	/** Lists remote targets for exactly the requested bookmark names; unrequested rows are never returned. */
+	listRemoteBookmarks(
+		cwd: string,
+		remote: string,
+		names: readonly string[],
+		signal?: AbortSignal,
+	): Promise<BookmarkTarget[]>;
 	fetchStack(cwd: string, revset: string, signal?: AbortSignal): Promise<StackCommit[]>;
 	listRemotes(cwd: string, signal?: AbortSignal): Promise<RemoteInfo[]>;
 	getRemote(cwd: string, name: string, signal?: AbortSignal): Promise<RemoteInfo>;
@@ -148,14 +155,25 @@ export function createJjAdapter(run: ProcessRunner): JjAdapter {
 			const result = await runJj(run, ["bookmark", "list", "--no-pager", "-T", BOOKMARK_TEMPLATE], { cwd, signal });
 			return parseBookmarkLines(result.stdout);
 		},
-		async listRemoteBookmarks(cwd, remote, signal) {
+		async listRemoteBookmarks(cwd, remote, names, signal) {
 			assertBoundedName(remote, "remote", MAX_NAME_CHARS);
+			if (names.length > DEFAULT_MAX_STACK) {
+				throw new JjError(`Remote bookmark lookup accepts at most ${DEFAULT_MAX_STACK} names; got ${names.length}.`);
+			}
+			const requested = new Set<string>();
+			for (const name of names) {
+				assertBoundedName(name, "bookmark", MAX_NAME_CHARS);
+				if (requested.has(name)) throw new JjError(`Duplicate remote bookmark name: ${JSON.stringify(name)}.`);
+				requested.add(name);
+			}
+			if (requested.size === 0) return [];
+			const patterns = names.map((name) => `exact:${JSON.stringify(name)}`);
 			const result = await runJj(
 				run,
-				["bookmark", "list", "--no-pager", "--remote", remote, "-T", REMOTE_BOOKMARK_TEMPLATE],
+				["bookmark", "list", "--no-pager", "--remote", remote, "-T", REMOTE_BOOKMARK_TEMPLATE, ...patterns],
 				{ cwd, signal },
 			);
-			return parseBookmarkLines(result.stdout);
+			return parseBookmarkLines(result.stdout).filter((bookmark) => requested.has(bookmark.name));
 		},
 		async fetchStack(cwd, revset, signal) {
 			assertBoundedName(revset, "revset", MAX_REVSET_CHARS);
@@ -319,7 +337,10 @@ async function runJj(
 
 function toJjError(result: Exclude<CommandResult, { kind: "ok" }>, command: string): JjError {
 	if (result.kind === "timeout" || result.kind === "cancelled" || result.kind === "uncertain") {
-		return new JjError(`${command} ended without a conclusive result (${result.kind}).`, "indeterminate");
+		return new JjError(
+			`${command} ended without a conclusive result (${result.kind}): ${result.message}`,
+			"indeterminate",
+		);
 	}
 	if (result.kind === "nonzero") {
 		return new JjError(`${command} failed: ${result.message}`);

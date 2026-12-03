@@ -710,7 +710,12 @@ async function snapshotPublication(
 		github.getDefaultBranch(remote.github, options.cwd, deps.signal),
 		github.listOpenPrs(remote.github, options.cwd, deps.signal),
 		jj.listLocalBookmarks(options.cwd, deps.signal),
-		jj.listRemoteBookmarks(options.cwd, options.remote, deps.signal),
+		jj.listRemoteBookmarks(
+			options.cwd,
+			options.remote,
+			derived.slices.map((slice) => slice.bookmark),
+			deps.signal,
+		),
 		nativePreflight,
 	]);
 	let nativeMembership: NativeMembership = { kind: "none" };
