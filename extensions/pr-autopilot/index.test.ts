@@ -40,18 +40,24 @@ test("standalone check scopes GitHub commands from a non-colocated jj origin", a
 		events: { on: () => () => {}, emit() {} },
 		exec: async (program, args, options) => {
 			if (program === "jj" && args.join(" ") === "git remote list --no-pager --color=never") {
-				return { code: 0, stdout: "origin git@github.com:owner/repo.git\n", stderr: "", killed: false };
+				return {
+					code: 0,
+					stdout: "origin git@github.com:owner/repo.git\n",
+					stderr: "",
+					killed: false,
+					truncated: false,
+				};
 			}
 			if (program === "jj" && args.join(" ") === "git root") {
 				identityCalls.push(`${program} ${args.join(" ")}`);
-				return { code: 0, stdout: `${harness.cwd}\n`, stderr: "", killed: false };
+				return { code: 0, stdout: `${harness.cwd}\n`, stderr: "", killed: false, truncated: false };
 			}
 			if (program === "git" && args.includes("--git-common-dir")) {
 				identityCalls.push(`${program} ${args.join(" ")}`);
-				return { code: 0, stdout: `${harness.cwd}\n`, stderr: "", killed: false };
+				return { code: 0, stdout: `${harness.cwd}\n`, stderr: "", killed: false, truncated: false };
 			}
 			const result = await harness.exec(program, args, { ...options, cwd: harness.cwd });
-			return { ...result, killed: false };
+			return { ...result, killed: false, truncated: false };
 		},
 	};
 	prAutopilotExtension(
@@ -134,7 +140,7 @@ test("delegated check uses its explicit repository from a .git-less jj workspace
 		exec: async (program, args, options) => {
 			assert.notEqual(program, "jj", "an explicit repository must skip cwd-based repository discovery");
 			const result = await harness.exec(program, args, { ...options, cwd: harness.cwd });
-			return { ...result, killed: false };
+			return { ...result, killed: false, truncated: false };
 		},
 	};
 	prAutopilotExtension(
@@ -208,7 +214,7 @@ test("delegated repository-resolution cancellation returns aborted without an er
 			assert.equal(program, "jj");
 			assert.equal(args.join(" "), "git remote list --no-pager --color=never");
 			controller.abort();
-			return { code: 130, stdout: "", stderr: "aborted", killed: true };
+			return { code: 130, stdout: "", stderr: "aborted", killed: true, truncated: false };
 		},
 	};
 	prAutopilotExtension(
@@ -291,7 +297,7 @@ for (const cancel of ["shutdown", "shortcut"] as const) {
 					await refreshed.promise;
 				}
 				const result = await harness.exec(program, args, { ...options, cwd: harness.cwd });
-				return { ...result, killed: false };
+				return { ...result, killed: false, truncated: false };
 			},
 		};
 		// SAFETY: This host supplies every Pi capability used by registration and the exercised command path.

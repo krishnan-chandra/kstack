@@ -10,10 +10,11 @@
  */
 
 import { join } from "node:path";
-import { StringEnum, Type } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { guardCommandFallthrough } from "../shared/command-fallthrough.ts";
 import { getAgentDir } from "../shared/kstack-config.ts";
+import { stringEnum } from "../shared/string-enum.ts";
 import { ensureArchiveDirs, getArchiveDbPath, getArchiveRoot } from "./archive-files.ts";
 import {
 	createArchiveCommands,
@@ -196,7 +197,7 @@ export default async function (pi: ExtensionAPI) {
 				Type.Integer({ minimum: 1, maximum: 200, description: "Entries per page (default 50, max 200)" }),
 			),
 			format: Type.Optional(
-				StringEnum(["normalized", "raw"] as const, {
+				stringEnum(["normalized", "raw"] as const, {
 					description: "'normalized' (default) or 'raw' JSONL lines",
 				}),
 			),
@@ -242,7 +243,7 @@ export default async function (pi: ExtensionAPI) {
 				Type.Integer({ minimum: 1, maximum: 100, description: "Entries per page (default 50, max 100)" }),
 			),
 			format: Type.Optional(
-				StringEnum(["normalized", "raw"] as const, { description: "normalized (default) or exact raw JSONL entries" }),
+				stringEnum(["normalized", "raw"] as const, { description: "normalized (default) or exact raw JSONL entries" }),
 			),
 			chunk: Type.Optional(
 				Type.Integer({ minimum: 0, maximum: 1_000_000, description: "Chunk in this page (default 0)" }),

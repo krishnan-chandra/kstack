@@ -21,9 +21,10 @@
  * effective model and effort before the continuation prompt is sent.
  */
 
-import { StringEnum, Type } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { guardCommandFallthrough } from "../shared/command-fallthrough.ts";
+import { stringEnum } from "../shared/string-enum.ts";
 import { createHandoffHandler, createHandoffToolController, requireHandoffSource } from "./command.ts";
 import { HANDOFF_HISTORY_TOOLS } from "./history-access.ts";
 import { readHandoffHistory } from "./history-reader.ts";
@@ -78,7 +79,7 @@ export default async function (pi: ExtensionAPI) {
 		],
 		parameters: Type.Object({
 			view: Type.Optional(
-				StringEnum(["outline", "entries"] as const, { description: "outline (default) or paged entries" }),
+				stringEnum(["outline", "entries"] as const, { description: "outline (default) or paged entries" }),
 			),
 			before: Type.Optional(
 				Type.Integer({ minimum: 0, maximum: 2_147_483_647, description: "Outline only entries before this number" }),
@@ -92,7 +93,7 @@ export default async function (pi: ExtensionAPI) {
 				Type.Integer({ minimum: 0, maximum: 1_000_000, description: "Chunk within this page (default 0)" }),
 			),
 			from: Type.Optional(
-				StringEnum(["start", "tail"] as const, {
+				stringEnum(["start", "tail"] as const, {
 					description: "Page from the start or latest entries (default tail); ignored when offset is provided",
 				}),
 			),
@@ -151,7 +152,7 @@ export default async function (pi: ExtensionAPI) {
 				}),
 			),
 			effort: Type.Optional(
-				StringEnum(HANDOFF_EFFORT_LEVELS, {
+				stringEnum(HANDOFF_EFFORT_LEVELS, {
 					description: "Thinking level for the replacement session; inherits parent effort when omitted.",
 				}),
 			),
