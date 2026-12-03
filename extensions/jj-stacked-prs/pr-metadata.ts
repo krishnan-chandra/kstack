@@ -33,7 +33,7 @@ export async function collectSliceEvidence(run: ProcessRunner, request: PrMetada
 	const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal;
 
 	async function collect(label: string, args: string[], stdoutCapBytes: number): Promise<string> {
-		const result = await run(["jj", "--no-pager", ...args], {
+		const result = await run(["jj", args[0], "--no-pager", ...args.slice(1)], {
 			cwd: request.cwd,
 			signal,
 			timeoutMs: DEFAULT_TIMEOUT_MS,

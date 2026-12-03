@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createJjAdapter, parseBookmarkLines, parseStackCommits } from "./jj.ts";
+import { createJjAdapter, JjError, parseBookmarkLines, parseStackCommits } from "./jj.ts";
 
 describe("jj adapters", () => {
 	it("resolves remote names and URLs with jj, without ambient Git discovery", async () => {
@@ -226,6 +226,26 @@ describe("jj adapters", () => {
 			/at most 50/,
 		);
 		assert.equal(calls, 0);
+	});
+
+	it("keeps the command label on inconclusive jj results", async () => {
+		for (const kind of ["timeout", "cancelled", "uncertain"] as const) {
+			const adapter = createJjAdapter(async () => ({
+				kind,
+				message: `Command ended: jj bookmark list`,
+				stdout: "",
+				stderr: "",
+			}));
+			await assert.rejects(
+				() => adapter.listLocalBookmarks("."),
+				(error: Error) => {
+					assert.ok(error instanceof JjError);
+					assert.equal(error.kind, "indeterminate");
+					assert.match(error.message, new RegExp(`\\(${kind}\\): .*jj bookmark list`));
+					return true;
+				},
+			);
+		}
 	});
 
 	it("does not treat this repository's current trunk as a fixture", () => {

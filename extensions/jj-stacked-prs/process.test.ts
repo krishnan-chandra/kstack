@@ -160,6 +160,52 @@ describe("process runner", () => {
 		assert.equal(result.kind, "uncertain");
 	});
 
+	it("names the subcommand in overflow, timeout, cancel, and uncertain messages", async () => {
+		const argv = ["jj", "bookmark", "list", "--remote", "origin"];
+		const overflowChild = new FakeProcess();
+		const overflow = runCommand(argv, { cwd: "/tmp", stdoutCapBytes: 4, killGraceMs: 5 }, () => overflowChild);
+		overflowChild.stdout.emit("data", Buffer.from("12345"));
+		const overflowResult = await overflow;
+		assert.equal(overflowResult.kind, "overflow");
+		assert.match(overflowResult.message, /4-byte stdout cap: jj bookmark list$/);
+
+		const timeoutChild = new FakeProcess();
+		const timeoutResult = await runCommand(argv, { cwd: "/tmp", timeoutMs: 5, killGraceMs: 5 }, () => timeoutChild);
+		assert.equal(timeoutResult.kind, "timeout");
+		assert.match(timeoutResult.message, /: jj bookmark list$/);
+
+		const cancelChild = new FakeProcess();
+		const controller = new AbortController();
+		const cancel = runCommand(argv, { cwd: "/tmp", signal: controller.signal, killGraceMs: 5 }, () => cancelChild);
+		controller.abort();
+		const cancelResult = await cancel;
+		assert.equal(cancelResult.kind, "cancelled");
+		assert.match(cancelResult.message, /: jj bookmark list$/);
+
+		const uncertainChild = new FakeProcess();
+		const uncertain = runCommand(argv, { cwd: "/tmp" }, () => uncertainChild);
+		uncertainChild.emitClose(null, "SIGKILL");
+		const uncertainResult = await uncertain;
+		assert.equal(uncertainResult.kind, "uncertain");
+		assert.match(uncertainResult.message, /: jj bookmark list$/);
+	});
+
+	it("bounds and redacts the command label", async () => {
+		const overflowMessage = async (argv: string[]) => {
+			const child = new FakeProcess();
+			const pending = runCommand(argv, { cwd: "/tmp", stdoutCapBytes: 1, killGraceMs: 5 }, () => child);
+			child.stdout.emit("data", Buffer.from("12"));
+			const result = await pending;
+			assert.equal(result.kind, "overflow");
+			return result.message.slice(result.message.indexOf("cap: ") + "cap: ".length);
+		};
+		assert.equal(await overflowMessage(["gh", "api", "--method", "GET", "/repos/o/r"]), "gh api");
+		assert.equal(await overflowMessage(["jj", "--no-pager", "log"]), "jj");
+		assert.equal(await overflowMessage(["git", "a", "b", "c", "d", "e"]), "git a b c");
+		assert.equal(await overflowMessage(["git", "fetch", "https://user:tok@host/x"]), "git fetch https://***@host/x");
+		assert.equal((await overflowMessage(["jj", "x".repeat(500)])).length, 120);
+	});
+
 	it("returns bounded redacted diagnostics", async () => {
 		const child = new FakeProcess();
 		const pending = runCommand(["gh"], { cwd: "/tmp" }, () => child);

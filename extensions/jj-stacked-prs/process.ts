@@ -4,6 +4,8 @@ import type { BoundaryValue } from "../shared/validation.ts";
 import { spawn as nodeSpawn } from "node:child_process";
 import { DIAGNOSTICS_CAP_BYTES, KILL_GRACE_MS, STDERR_CAP_BYTES, STDOUT_CAP_BYTES } from "./types.ts";
 
+const COMMAND_LABEL_MAX_CHARS = 120;
+
 export interface SpawnedProcess {
 	stdout: { on(event: "data", cb: (data: Buffer) => void): void };
 	stderr: { on(event: "data", cb: (data: Buffer) => void): void };
@@ -59,6 +61,7 @@ export async function runCommand(
 ): Promise<CommandResult> {
 	if (argv.length === 0) return { kind: "spawn-failed", message: "No command was provided." };
 	const [command, ...args] = argv;
+	const label = commandLabel(argv);
 	const stdoutCap = options.stdoutCapBytes ?? STDOUT_CAP_BYTES;
 	const stderrCap = options.stderrCapBytes ?? STDERR_CAP_BYTES;
 	const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS;
@@ -134,13 +137,13 @@ export async function runCommand(
 				return finish({
 					kind: "overflow",
 					stream: overflow,
-					message: `Command output exceeded the ${overflow === "stdout" ? stdoutCap : stderrCap}-byte ${overflow} cap: ${command}`,
+					message: `Command output exceeded the ${overflow === "stdout" ? stdoutCap : stderrCap}-byte ${overflow} cap: ${label}`,
 				});
 			}
 			if (cancelled) {
 				return finish({
 					kind: "cancelled",
-					message: `Command cancelled: ${command}`,
+					message: `Command cancelled: ${label}`,
 					stdout: stdout.toString(),
 					stderr: stderr.toString(),
 				});
@@ -148,7 +151,7 @@ export async function runCommand(
 			if (timedOut) {
 				return finish({
 					kind: "timeout",
-					message: `Command timed out after ${options.timeoutMs}ms: ${command}`,
+					message: `Command timed out after ${options.timeoutMs}ms: ${label}`,
 					stdout: stdout.toString(),
 					stderr: stderr.toString(),
 				});
@@ -162,14 +165,14 @@ export async function runCommand(
 				return finish({
 					kind: "overflow",
 					stream: overflow,
-					message: `Command output exceeded the ${overflow === "stdout" ? stdoutCap : stderrCap}-byte ${overflow} cap: ${command}`,
+					message: `Command output exceeded the ${overflow === "stdout" ? stdoutCap : stderrCap}-byte ${overflow} cap: ${label}`,
 				});
 			}
 			if (spawnError) return finish({ kind: "spawn-failed", message: spawnError });
 			if (cancelled) {
 				return finish({
 					kind: "cancelled",
-					message: `Command cancelled: ${command}`,
+					message: `Command cancelled: ${label}`,
 					stdout: out,
 					stderr: err,
 				});
@@ -177,7 +180,7 @@ export async function runCommand(
 			if (timedOut) {
 				return finish({
 					kind: "timeout",
-					message: `Command timed out after ${options.timeoutMs}ms: ${command}`,
+					message: `Command timed out after ${options.timeoutMs}ms: ${label}`,
 					stdout: out,
 					stderr: err,
 				});
@@ -185,7 +188,7 @@ export async function runCommand(
 			if (code === null) {
 				return finish({
 					kind: "uncertain",
-					message: `Command closed without an exit code${signal ? ` (${signal})` : ""}: ${command}`,
+					message: `Command closed without an exit code${signal ? ` (${signal})` : ""}: ${label}`,
 					stdout: out,
 					stderr: err,
 				});
@@ -213,6 +216,16 @@ export async function runCommand(
 			}, options.timeoutMs);
 		}
 	});
+}
+
+/** Names the command and up to three leading subcommand words, stopping at the first flag. */
+function commandLabel(argv: readonly string[]): string {
+	const words = [argv[0]];
+	for (const arg of argv.slice(1, 4)) {
+		if (arg.startsWith("-")) break;
+		words.push(arg);
+	}
+	return redact(words.join(" ")).slice(0, COMMAND_LABEL_MAX_CHARS);
 }
 
 function redact(text: string): string {

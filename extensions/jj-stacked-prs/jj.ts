@@ -337,7 +337,10 @@ async function runJj(
 
 function toJjError(result: Exclude<CommandResult, { kind: "ok" }>, command: string): JjError {
 	if (result.kind === "timeout" || result.kind === "cancelled" || result.kind === "uncertain") {
-		return new JjError(`${command} ended without a conclusive result (${result.kind}).`, "indeterminate");
+		return new JjError(
+			`${command} ended without a conclusive result (${result.kind}): ${result.message}`,
+			"indeterminate",
+		);
 	}
 	if (result.kind === "nonzero") {
 		return new JjError(`${command} failed: ${result.message}`);
