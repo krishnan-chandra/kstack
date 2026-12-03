@@ -17,9 +17,10 @@ import {
 	type StackCommit,
 } from "./types.ts";
 
-const BOOKMARK_TEMPLATE = 'if(self.remote(), "", self.name() ++ "\\t" ++ self.normal_target().commit_id() ++ "\\n")';
+const BOOKMARK_TEMPLATE =
+	'if(self.remote(), "", json(self.name()) ++ "\\t" ++ self.normal_target().commit_id() ++ "\\n")';
 const REMOTE_BOOKMARK_TEMPLATE =
-	'if(self.remote(), self.name() ++ "\\t" ++ self.normal_target().commit_id() ++ "\\n", "")';
+	'if(self.remote(), json(self.name()) ++ "\\t" ++ self.normal_target().commit_id() ++ "\\n", "")';
 const STACK_TEMPLATE =
 	'"" ++ "{\\"change_id\\":\\"" ++ change_id ++ "\\",\\"commit_id\\":\\"" ++ commit_id ++ "\\",\\"subject\\":" ++ description.first_line().escape_json() ++ ",\\"empty\\":" ++ if(empty, "true", "false") ++ ",\\"conflict\\":" ++ if(conflict, "true", "false") ++ ",\\"divergent\\":" ++ if(divergent, "true", "false") ++ ",\\"merge\\":" ++ if(parents.len() > 1, "true", "false") ++ ",\\"bookmarks\\":" ++ json(local_bookmarks.map(|b| b.name())) ++ ",\\"remote_bookmarks\\":" ++ json(remote_bookmarks.map(|b| b.name())) ++ ",\\"parents\\":" ++ json(parents.map(|c| c.commit_id())) ++ "}"';
 const COMMIT_ID_TEMPLATE = 'commit_id ++ "\\n"';
@@ -71,7 +72,28 @@ export interface JjAdapter {
 
 export function bookmarkRevset(bookmark: string): string {
 	assertBoundedName(bookmark, "bookmark", MAX_NAME_CHARS);
-	return `bookmarks(exact:${JSON.stringify(bookmark)})`;
+	return `bookmarks(${exactBookmarkPattern(bookmark)})`;
+}
+
+function jjStringLiteral(value: string): string {
+	let escaped = '"';
+	for (let i = 0; i < value.length; i++) {
+		const ch = value[i];
+		const code = value.charCodeAt(i);
+		if (ch === '"') escaped += '\\"';
+		else if (ch === "\\") escaped += "\\\\";
+		else if (ch === "\t") escaped += "\\t";
+		else if (ch === "\r") escaped += "\\r";
+		else if (ch === "\n") escaped += "\\n";
+		else if (ch === "\0") escaped += "\\0";
+		else if (code < 0x20 || code === 0x7f) escaped += `\\x${code.toString(16).padStart(2, "0")}`;
+		else escaped += ch;
+	}
+	return `${escaped}"`;
+}
+
+function exactBookmarkPattern(bookmark: string): string {
+	return `exact:${jjStringLiteral(bookmark)}`;
 }
 
 export function createJjAdapter(run: ProcessRunner): JjAdapter {
@@ -167,7 +189,7 @@ export function createJjAdapter(run: ProcessRunner): JjAdapter {
 				requested.add(name);
 			}
 			if (requested.size === 0) return [];
-			const patterns = names.map((name) => `exact:${JSON.stringify(name)}`);
+			const patterns = names.map((name) => exactBookmarkPattern(name));
 			const result = await runJj(
 				run,
 				["bookmark", "list", "--no-pager", "--remote", remote, "-T", REMOTE_BOOKMARK_TEMPLATE, ...patterns],
@@ -210,7 +232,10 @@ export function createJjAdapter(run: ProcessRunner): JjAdapter {
 		async pushBookmark(cwd, remote, bookmark, signal) {
 			assertBoundedName(remote, "remote", MAX_NAME_CHARS);
 			assertBoundedName(bookmark, "bookmark", MAX_NAME_CHARS);
-			await runJj(run, ["git", "push", "--remote", remote, "--bookmark", bookmark], { cwd, signal });
+			await runJj(run, ["git", "push", "--remote", remote, "--bookmark", exactBookmarkPattern(bookmark)], {
+				cwd,
+				signal,
+			});
 		},
 		async fetchRemote(cwd, remote, signal) {
 			assertBoundedName(remote, "remote", MAX_NAME_CHARS);
@@ -261,10 +286,19 @@ export function parseBookmarkLines(text: string): BookmarkTarget[] {
 		if (parts.length !== 2 || !parts[0] || !parts[1]) {
 			throw new JjError(`Malformed bookmark list output: ${JSON.stringify(line)}`);
 		}
-		const key = `${parts[0]}\t${parts[1]}`;
+		let name: BoundaryValue;
+		try {
+			name = JSON.parse(parts[0]);
+		} catch {
+			throw new JjError(`Malformed bookmark list output: ${JSON.stringify(line)}`);
+		}
+		if (!isString(name) || !name) {
+			throw new JjError(`Malformed bookmark list output: ${JSON.stringify(line)}`);
+		}
+		const key = `${JSON.stringify(name)}\t${parts[1]}`;
 		if (seen.has(key)) throw new JjError(`Duplicate bookmark row: ${JSON.stringify(line)}`);
 		seen.add(key);
-		bookmarks.push({ name: parts[0], commitId: parts[1] });
+		bookmarks.push({ name, commitId: parts[1] });
 	}
 	return bookmarks;
 }

@@ -136,3 +136,99 @@ for (const colocated of [true, false]) {
 		}
 	});
 }
+
+test("round-trips, pushes, and plans bookmarks needing revset quoting against real jj and a bare git remote", {
+	skip: !hasJj,
+}, async () => {
+	const root = mkdtempSync(join(tmpdir(), "jj-stack-quoting-"));
+	const env = createVcsTestEnv(root);
+	const remoteGit = join(root, "remote.git");
+	const repo = join(root, "repo");
+	const processRunner = createProcessRunner();
+	const run: ProcessRunner = (argv, options) => processRunner(argv, { ...options, env });
+	async function jj(cwd: string, ...args: string[]): Promise<void> {
+		const result = await run(["jj", ...args], { cwd, timeoutMs: 8_000 });
+		assert.equal(result.kind, "ok", JSON.stringify(result));
+	}
+	try {
+		const initBare = spawnSync("git", ["init", "--bare", remoteGit], { encoding: "utf8", env });
+		assert.equal(initBare.status, 0, initBare.stderr);
+		const setHead = spawnSync("git", ["-C", remoteGit, "symbolic-ref", "HEAD", "refs/heads/main"], {
+			encoding: "utf8",
+			env,
+		});
+		assert.equal(setHead.status, 0, setHead.stderr);
+
+		await jj(root, "git", "clone", remoteGit, repo);
+		await jj(repo, "config", "set", "--repo", "user.name", "Test User");
+		await jj(repo, "config", "set", "--repo", "user.email", "test@example.com");
+		writeFileSync(join(repo, "base.txt"), "base\n");
+		await jj(repo, "describe", "-m", "Base");
+		await jj(repo, "bookmark", "create", "main", "-r", "@");
+		await jj(repo, "git", "push", "--remote", "origin", "--bookmark", "main");
+		await jj(repo, "config", "set", "--repo", 'revset-aliases."trunk()"', "main");
+		await jj(repo, "git", "remote", "set-url", "origin", "git@github.com:acme/widgets.git");
+
+		const weirdNames = ['we"ird', "feat|all()", "single'quote"];
+		for (const [index, name] of weirdNames.entries()) {
+			await jj(repo, "new", index === 0 ? "main" : "@");
+			writeFileSync(join(repo, `${name.replace(/[^a-z]/gi, "_")}.txt`), `${name}\n`);
+			await jj(repo, "describe", "-m", `Add ${name}`);
+			await jj(repo, "bookmark", "create", JSON.stringify(name), "-r", "@");
+		}
+
+		const adapter = createJjAdapter(run);
+		const local = await adapter.listLocalBookmarks(repo);
+		for (const name of weirdNames) {
+			assert.ok(
+				local.some((bookmark) => bookmark.name === name),
+				`expected local bookmark ${JSON.stringify(name)} in ${JSON.stringify(local)}`,
+			);
+		}
+
+		// Point origin back at the bare remote to test real push + remote bookmark reads.
+		await jj(repo, "git", "remote", "set-url", "origin", remoteGit);
+		for (const name of weirdNames) {
+			await adapter.pushBookmark(repo, "origin", name);
+		}
+		const remote = await adapter.listRemoteBookmarks(repo, "origin", weirdNames);
+		assert.deepEqual(remote.map((b) => b.name).sort(), [...weirdNames].sort());
+
+		// Switch origin URL to GitHub format to exercise full planStack with remote bookmarks matched.
+		await jj(repo, "git", "remote", "set-url", "origin", "git@github.com:acme/widgets.git");
+		const planningRun: ProcessRunner = async (argv, options) => {
+			if (argv[0] !== "gh") return run(argv, options);
+			if (argv[1] === "stack" && argv[2] === "--version") {
+				return { kind: "ok", code: 0, stdout: "gh-stack 0.1.0\n", stderr: "" };
+			}
+			if (argv[1] === "api" && argv[2]?.includes("/stacks?")) {
+				return { kind: "ok", code: 0, stdout: "[]", stderr: "" };
+			}
+			return { kind: "ok", code: 0, stdout: argv.includes("/repos/acme/widgets") ? "main\n" : "", stderr: "" };
+		};
+		const planned = await planStack(
+			{ cwd: repo, top: weirdNames[weirdNames.length - 1], remote: "origin" },
+			{
+				run: planningRun,
+				ui: {
+					hasUI: false,
+					confirm: async () => false,
+					select: async () => undefined,
+					notify: () => {},
+					setStatus: () => {},
+				},
+			},
+		);
+		assert.equal(planned.status, "ok", JSON.stringify(planned));
+		assert.deepEqual(
+			planned.plan.slices.map((s) => s.bookmark),
+			weirdNames,
+		);
+		assert.deepEqual(
+			planned.plan.actions.map((a) => ({ kind: a.kind, bookmark: a.bookmark })),
+			weirdNames.map((bookmark) => ({ kind: "create-draft-pr", bookmark })),
+		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

@@ -411,9 +411,10 @@ export function createGitHubGateway(run: ExecFn): GitHubGateway {
 	): Promise<string | undefined> {
 		assertRefName(branch);
 		try {
+			const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
 			const result = await runGitHubMutation(
 				run,
-				["api", `/repos/${repo.owner}/${repo.repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"],
+				["api", `/repos/${repo.owner}/${repo.repo}/git/ref/heads/${encodedBranch}`, "--jq", ".object.sha"],
 				{ cwd, signal },
 			);
 			const sha = result.stdout.trim();

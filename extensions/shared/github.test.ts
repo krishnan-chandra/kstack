@@ -754,3 +754,45 @@ test("deleteRemoteBranch validates branch name and SHA before effects", async ()
 	);
 	assert.equal(called, false);
 });
+
+test("getRemoteBranchSha percent-encodes branch segments while preserving slashes", async () => {
+	const calls: string[][] = [];
+	const exec: ExecFn = async (_command, args) => {
+		calls.push(args);
+		return { code: 0, stdout: `${SHA}\n`, stderr: "" };
+	};
+	const gateway = createGitHubGateway(exec);
+	const sha = await gateway.getRemoteBranchSha({ owner: "acme", repo: "widgets" }, 'kstack/we"ird#1%2?3', "/repo");
+	assert.equal(sha, SHA);
+	assert.equal(calls[0]?.[1], "/repos/acme/widgets/git/ref/heads/kstack/we%22ird%231%252%3F3");
+});
+
+test("deleteRemoteBranch encodes REST ref reads and keeps raw branch name in GraphQL updateRefs", async () => {
+	const calls: string[][] = [];
+	const exec: ExecFn = async (_command, args) => {
+		calls.push(args);
+		if (args[1] === "/repos/acme/widgets/git/ref/heads/kstack/we%22ird%231%252%3F3") {
+			return { code: 0, stdout: `${SHA}\n`, stderr: "" };
+		}
+		if (args[1] === "/repos/acme/widgets") {
+			return { code: 0, stdout: "R_node123\n", stderr: "" };
+		}
+		if (args[1] === "graphql") {
+			return { code: 0, stdout: JSON.stringify({ errors: [{ message: "concurrent change" }] }), stderr: "" };
+		}
+		throw new Error(`unexpected call: ${args.join(" ")}`);
+	};
+	const gateway = createGitHubGateway(exec);
+	await assert.rejects(
+		gateway.deleteRemoteBranch({
+			repo: { owner: "acme", repo: "widgets" },
+			branch: 'kstack/we"ird#1%2?3',
+			expectedHeadSha: SHA,
+			cwd: "/repo",
+		}),
+		/concurrent change/,
+	);
+	assert.equal(calls[0]?.[1], "/repos/acme/widgets/git/ref/heads/kstack/we%22ird%231%252%3F3");
+	assert.ok(calls[2]?.includes('name=refs/heads/kstack/we"ird#1%2?3'));
+	assert.equal(calls[3]?.[1], "/repos/acme/widgets/git/ref/heads/kstack/we%22ird%231%252%3F3");
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createJjAdapter, JjError, parseBookmarkLines, parseStackCommits } from "./jj.ts";
+import { bookmarkRevset, createJjAdapter, JjError, parseBookmarkLines, parseStackCommits } from "./jj.ts";
 
 describe("jj adapters", () => {
 	it("resolves remote names and URLs with jj, without ambient Git discovery", async () => {
@@ -53,13 +53,17 @@ describe("jj adapters", () => {
 		await assert.rejects(failed.listRemotes("."), /inconclusive|conclusive/);
 	});
 
-	it("parses local bookmark rows and rejects malformed or duplicate output", () => {
-		assert.deepEqual(parseBookmarkLines("feat1\tabc\nfeat2\tdef\n"), [
+	it("parses JSON-encoded bookmark rows and rejects malformed or duplicate output", () => {
+		assert.deepEqual(parseBookmarkLines('"feat1"\tabc\n"we\\"ird"\tdef\n"tab\\tname"\tghi\n'), [
 			{ name: "feat1", commitId: "abc" },
-			{ name: "feat2", commitId: "def" },
+			{ name: 'we"ird', commitId: "def" },
+			{ name: "tab\tname", commitId: "ghi" },
 		]);
-		assert.throws(() => parseBookmarkLines("feat1"), /Malformed/);
-		assert.throws(() => parseBookmarkLines("feat1\tabc\nfeat1\tabc\n"), /Duplicate/);
+		assert.throws(() => parseBookmarkLines('"feat1"'), /Malformed/);
+		assert.throws(() => parseBookmarkLines("feat1\tabc\n"), /Malformed/);
+		assert.throws(() => parseBookmarkLines('""\tabc\n'), /Malformed/);
+		assert.throws(() => parseBookmarkLines("123\tabc\n"), /Malformed/);
+		assert.throws(() => parseBookmarkLines('"feat1"\tabc\n"feat1"\tabc\n'), /Duplicate/);
 	});
 
 	it("validates stack JSON and keeps full ids", () => {
@@ -71,7 +75,7 @@ describe("jj adapters", () => {
 		assert.throws(() => parseStackCommits('{"change_id":"a"}'), /missing commit_id/);
 	});
 
-	it("quotes bookmark names as exact revsets for mutation", async () => {
+	it("quotes bookmark names as jj string literals in exact revsets and push patterns", async () => {
 		const calls: string[][] = [];
 		const adapter = createJjAdapter(async (argv) => {
 			calls.push([...argv]);
@@ -79,10 +83,18 @@ describe("jj adapters", () => {
 		});
 		await adapter.rebaseStack(".", "feat|all()", "abc");
 		await adapter.abandonRange(".", "abc", "feat|all()");
+		await adapter.pushBookmark(".", "origin", 'we"ird');
+		await adapter.pushBookmark(".", "origin", "feat|all()");
 		await adapter.isAncestor(".", "deadbeef", "cafebabe");
+		assert.equal(bookmarkRevset("back\\slash"), 'bookmarks(exact:"back\\\\slash")');
+		assert.equal(bookmarkRevset("tab\tname"), 'bookmarks(exact:"tab\\tname")');
+		// Defensive: Git ref names disallow control characters, but local jj bookmarks can contain them.
+		assert.equal(bookmarkRevset("ctrl\x08\x1b"), 'bookmarks(exact:"ctrl\\x08\\x1b")');
 		assert.deepEqual(calls, [
 			["jj", "rebase", "-b", 'bookmarks(exact:"feat|all()")', "-o", "abc"],
 			["jj", "abandon", '(abc)..bookmarks(exact:"feat|all()")'],
+			["jj", "git", "push", "--remote", "origin", "--bookmark", 'exact:"we\\"ird"'],
+			["jj", "git", "push", "--remote", "origin", "--bookmark", 'exact:"feat|all()"'],
 			["jj", "log", "-r", "deadbeef & ::cafebabe", "--no-graph", "--no-pager", "-T", 'commit_id ++ "\\n"'],
 		]);
 	});
@@ -169,16 +181,22 @@ describe("jj adapters", () => {
 		await assert.rejects(() => adapter.rebaseWorkingCopy(".", "x".repeat(10_000)), /commit id/);
 	});
 
-	it("lists only the requested remote bookmarks with one exact pattern per name", async () => {
+	it("lists only the requested remote bookmarks with one exact pattern per name and unquotes JSON names", async () => {
 		const calls: string[][] = [];
 		const adapter = createJjAdapter(async (argv) => {
 			calls.push([...argv]);
-			return { kind: "ok", code: 0, stdout: "feat1\tabc\nunrelated\t123\n", stderr: "" };
+			return {
+				kind: "ok",
+				code: 0,
+				stdout: '"feat1"\tabc\n"fe\\"at2"\tdef\n"unrelated"\t123\n',
+				stderr: "",
+			};
 		});
-		// This covers argument escaping only. Plain-text `self.name()` renders names that need
-		// revset quoting in quoted form, so such rows do not match by raw name.
 		const rows = await adapter.listRemoteBookmarks(".", "origin", ["feat1", 'fe"at2']);
-		assert.deepEqual(rows, [{ name: "feat1", commitId: "abc" }]);
+		assert.deepEqual(rows, [
+			{ name: "feat1", commitId: "abc" },
+			{ name: 'fe"at2', commitId: "def" },
+		]);
 		assert.equal(calls.length, 1);
 		const argv = calls[0];
 		const template = argv[argv.indexOf("-T") + 1];
@@ -195,6 +213,7 @@ describe("jj adapters", () => {
 			'exact:"fe\\"at2"',
 		]);
 		assert.match(template, /self\.remote\(\)/);
+		assert.match(template, /json\(self\.name\(\)\)/);
 	});
 
 	it("does not run jj for an empty remote bookmark request", async () => {
