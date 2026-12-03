@@ -1,7 +1,7 @@
 /** Thin Pi adapter for stacked-PR inspection, planning, and bounded mutation. */
 
-import { Type } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { getRepoMethod, loadLandConfig, requestStackFrontierLand } from "../land/api.ts";
 import { issueAutopilotConfirmation, requestPrAutopilot } from "../pr-autopilot/api.ts";
 import { guardCommandFallthrough } from "../shared/command-fallthrough.ts";
