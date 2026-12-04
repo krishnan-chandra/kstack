@@ -77,7 +77,9 @@ export function fakeGithub(overrides: Partial<GitHubGateway> = {}): GitHubGatewa
 		getDefaultBranch: async () => "main",
 		listOpenPrs: async () => [],
 		listPrsForHead: async (_repo, head) => {
-			const listed = overrides.listOpenPrs ? await overrides.listOpenPrs({ owner: "o", repo: "r" }, "/repo") : [];
+			const listed = overrides.listOpenPrs
+				? await overrides.listOpenPrs({ owner: "o", repo: "r" }, [head], "/repo")
+				: [];
 			return listed.filter((pr) => pr.headRef === head);
 		},
 		getAuthenticatedUser: async () => "publisher",

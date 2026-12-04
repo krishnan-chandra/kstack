@@ -795,11 +795,19 @@ describe("GitHub stack landing", () => {
 
 	it("never takes the repository lock when confirmation is declined", async () => {
 		let lockCalls = 0;
+		const openPrRequests: Array<readonly string[]> = [];
+		const base = gateway();
 		const result = await requestGitHubStackLanding(
 			{ cwd: "/repo", prNumber: 1, headRef: "kstack/one", readiness: "check", method: "squash" },
 			{
 				exec: exec(),
-				gateway: gateway(),
+				gateway: {
+					...base,
+					listOpenPrs: async (repo, heads, cwd, signal) => {
+						openPrRequests.push(heads);
+						return base.listOpenPrs(repo, heads, cwd, signal);
+					},
+				},
 				hasUI: true,
 				confirm: async () => false,
 				selectMethod: async () => "squash",
@@ -813,6 +821,7 @@ describe("GitHub stack landing", () => {
 		);
 		assert.equal(result.status === "stack" ? result.outcome.status : "", "declined");
 		assert.equal(lockCalls, 0);
+		assert.deepEqual(openPrRequests, [["kstack/one", "kstack/two"]]);
 	});
 
 	it("rechecks scope before each later frontier merge", async () => {

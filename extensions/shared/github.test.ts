@@ -337,27 +337,235 @@ test("head gateway sends the exact owner and ref as a paginated server filter", 
 	);
 });
 
-test("gateway leaves open PR requests unfiltered and accepts empty results", async () => {
-	let args: string[] = [];
-	const exec: ExecFn = async (_command, receivedArgs) => {
-		args = receivedArgs;
-		return { code: 0, stdout: "\n", stderr: "" };
+test("listOpenPrs queries GraphQL scoped to requested heads, filters foreign/unrequested PRs, and skips empty input", async () => {
+	const calls: string[][] = [];
+	const signal = new AbortController().signal;
+	const exec: ExecFn = async (command, args, options) => {
+		assert.equal(command, "gh");
+		assert.equal(options.cwd, "/repo path");
+		assert.equal(options.timeout, 30_000);
+		assert.equal(options.signal, signal);
+		calls.push(args);
+		assert.equal(args[0], "api");
+		assert.equal(args[1], "graphql");
+		return {
+			code: 0,
+			stdout: JSON.stringify({
+				data: {
+					repository: {
+						h0: {
+							pageInfo: { hasNextPage: false },
+							nodes: [
+								{
+									number: 11,
+									headRefName: "123",
+									headCommitId: "aaa",
+									baseRefName: "main",
+									title: "Numeric branch",
+									isDraft: false,
+									url: "https://github.com/acme/widgets/pull/11",
+									headRepository: { nameWithOwner: "Acme/Widgets" },
+									headRepositoryOwner: { login: "Acme" },
+								},
+								{
+									number: 12,
+									headRefName: "123",
+									headCommitId: "fork-sha",
+									baseRefName: "main",
+									title: "Foreign fork",
+									isDraft: false,
+									url: "https://github.com/other/widgets/pull/12",
+									headRepository: { nameWithOwner: "other/widgets" },
+									headRepositoryOwner: { login: "other" },
+								},
+							],
+						},
+						h1: {
+							pageInfo: { hasNextPage: false },
+							nodes: [
+								{
+									number: 13,
+									headRefName: "unrelated-branch",
+									headCommitId: "zzz",
+									baseRefName: "main",
+									title: "Unrequested leak",
+									isDraft: false,
+									url: "https://github.com/acme/widgets/pull/13",
+									headRepository: { nameWithOwner: "acme/widgets" },
+									headRepositoryOwner: { login: "acme" },
+								},
+								{
+									number: 14,
+									headRefName: "true",
+									headCommitId: "bbb",
+									baseRefName: "123",
+									title: "Boolean-named branch",
+									isDraft: true,
+									url: "https://github.com/acme/widgets/pull/14",
+									headRepository: { nameWithOwner: "acme/widgets" },
+									headRepositoryOwner: { login: "acme" },
+								},
+							],
+						},
+					},
+				},
+			}),
+			stderr: "",
+		};
 	};
 
-	assert.deepEqual(await createGitHubGateway(exec).listOpenPrs({ owner: "acme", repo: "widgets" }, "/repo"), []);
-	assert.deepEqual(args, [
-		"api",
-		"--method",
-		"GET",
-		"/repos/acme/widgets/pulls",
-		"--field",
-		"state=open",
-		"--field",
-		"per_page=100",
-		"--paginate",
-		"--jq",
-		".[] | {number, headRefName: .head.ref, headCommitId: .head.sha, baseRefName: .base.ref, title, isDraft: .draft, url: .html_url, headRepository: {nameWithOwner: .head.repo.full_name}, headRepositoryOwner: {login: .head.repo.owner.login}}",
-	]);
+	const gateway = createGitHubGateway(exec);
+	assert.deepEqual(await gateway.listOpenPrs({ owner: "acme", repo: "widgets" }, [], "/repo path", signal), []);
+	assert.equal(calls.length, 0);
+
+	const prs = await gateway.listOpenPrs(
+		{ owner: "acme", repo: "widgets" },
+		["123", "true", "123"],
+		"/repo path",
+		signal,
+	);
+	assert.equal(calls.length, 1);
+	const queryArg = calls[0].find((arg) => arg.startsWith("query=")) ?? "";
+	assert.match(queryArg, /h0:pullRequests\(states:\[OPEN\],headRefName:\$h0,first:100\)/);
+	assert.match(queryArg, /h1:pullRequests\(states:\[OPEN\],headRefName:\$h1,first:100\)/);
+	// Numeric and boolean-like branch names must stay literal strings via -f, not -F.
+	assert.equal(calls[0][calls[0].indexOf("h0=123") - 1], "-f");
+	assert.equal(calls[0][calls[0].indexOf("h1=true") - 1], "-f");
+	assert.equal(calls[0][calls[0].indexOf("owner=acme") - 1], "-f");
+	assert.equal(calls[0][calls[0].indexOf("name=widgets") - 1], "-f");
+	assert.deepEqual(
+		prs.map((pr) => ({ number: pr.number, headRef: pr.headRef, baseRef: pr.baseRef })),
+		[
+			{ number: 11, headRef: "123", baseRef: "main" },
+			{ number: 14, headRef: "true", baseRef: "123" },
+		],
+	);
+});
+
+test("listOpenPrs falls back to head-scoped REST pulls when GraphQL pageInfo.hasNextPage is true and batches >50 heads", async () => {
+	const calls: string[][] = [];
+	const heads = Array.from({ length: 52 }, (_, i) => `feat-${i}`);
+	const exec: ExecFn = async (_command, args) => {
+		calls.push(args);
+		if (args[1] === "graphql") {
+			const headVars = args.filter((arg) => /^h\d+=/.test(arg));
+			assert.ok(headVars.length >= 1 && headVars.length <= 50);
+			const queryArg = args.find((arg) => arg.startsWith("query=")) ?? "";
+			const aliases = queryArg.match(/\bh\d+:pullRequests\(states:\[OPEN\],headRefName:\$h\d+,first:100\)/g) ?? [];
+			assert.equal(aliases.length, headVars.length);
+			const repository: Record<
+				string,
+				{
+					pageInfo: { hasNextPage: boolean };
+					nodes: Array<{
+						number: number;
+						headRefName: string;
+						headCommitId: string;
+						baseRefName: string;
+						title: string;
+						isDraft: boolean;
+						url: string;
+						headRepository: { nameWithOwner: string };
+						headRepositoryOwner: { login: string };
+					}>;
+				}
+			> = {};
+			for (const entry of headVars) {
+				const [alias, name] = entry.split("=");
+				repository[alias] = {
+					pageInfo: { hasNextPage: name === "feat-0" },
+					nodes:
+						name === "feat-51"
+							? [
+									{
+										number: 51,
+										headRefName: "feat-51",
+										headCommitId: "sha-51",
+										baseRefName: "feat-50",
+										title: "PR 51",
+										isDraft: false,
+										url: "https://github.com/acme/widgets/pull/51",
+										headRepository: { nameWithOwner: "acme/widgets" },
+										headRepositoryOwner: { login: "acme" },
+									},
+								]
+							: [],
+				};
+			}
+			return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+		}
+		assert.equal(args[3], "/repos/acme/widgets/pulls");
+		assert.ok(args.includes("head=acme:feat-0"));
+		return {
+			code: 0,
+			stdout: JSON.stringify([
+				{
+					number: 1,
+					headRefName: "feat-0",
+					headCommitId: "sha-0",
+					baseRefName: "main",
+					title: "PR 0",
+					isDraft: true,
+					url: "https://github.com/acme/widgets/pull/1",
+					headRepository: { nameWithOwner: "acme/widgets" },
+					headRepositoryOwner: { login: "acme" },
+				},
+				{
+					number: 2,
+					headRefName: "feat-0",
+					headCommitId: "fork-sha",
+					baseRefName: "main",
+					title: "Foreign fork on overflowed head",
+					isDraft: false,
+					url: "https://github.com/other/widgets/pull/2",
+					headRepository: { nameWithOwner: "other/widgets" },
+					headRepositoryOwner: { login: "other" },
+				},
+			]),
+			stderr: "",
+		};
+	};
+
+	const prs = await createGitHubGateway(exec).listOpenPrs({ owner: "acme", repo: "widgets" }, heads, "/repo");
+	assert.equal(calls.filter((args) => args[1] === "graphql").length, 2);
+	assert.equal(calls.filter((args) => args[3] === "/repos/acme/widgets/pulls").length, 1);
+	assert.deepEqual(
+		prs.map((pr) => pr.number),
+		[51, 1],
+	);
+});
+
+test("listOpenPrs validates head names and GraphQL error responses", async () => {
+	let execCalls = 0;
+	const unused: ExecFn = async () => {
+		execCalls++;
+		return { code: 0, stdout: "{}", stderr: "" };
+	};
+	const gateway = createGitHubGateway(unused);
+	await assert.rejects(gateway.listOpenPrs({ owner: "acme", repo: "widgets" }, [""], "/repo"), /Invalid branch name/);
+	await assert.rejects(
+		gateway.listOpenPrs({ owner: "acme", repo: "widgets" }, ["bad ref"], "/repo"),
+		/Invalid branch name/,
+	);
+	await assert.rejects(
+		gateway.listOpenPrs(
+			{ owner: "acme", repo: "widgets" },
+			Array.from({ length: 101 }, (_, i) => `b-${i}`),
+			"/repo",
+		),
+		/at most 100/,
+	);
+	assert.equal(execCalls, 0);
+
+	const gqlError: ExecFn = async () => ({
+		code: 0,
+		stdout: JSON.stringify({ data: { repository: null }, errors: [{ message: "Could not resolve repository" }] }),
+		stderr: "",
+	});
+	await assert.rejects(
+		createGitHubGateway(gqlError).listOpenPrs({ owner: "acme", repo: "widgets" }, ["feat"], "/repo"),
+		/Could not resolve repository/,
+	);
 });
 
 test("head gateway preserves malformed-output and API failure behavior", async () => {

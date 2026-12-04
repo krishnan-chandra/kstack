@@ -30,6 +30,7 @@ const nativeStack: NativeStack = {
 describe("stack-prefix landing", () => {
 	it("lands the complete prefix with one native merge through the selected PR", async () => {
 		const calls: string[] = [];
+		const openPrRequests: Array<readonly string[]> = [];
 		const jj = fakeJj();
 		const result = await landStackThroughPullRequest(
 			{ cwd: "/repo", prNumber: 12, headBookmark: "feat2", readiness: "watch", method: "squash" },
@@ -44,7 +45,12 @@ describe("stack-prefix landing", () => {
 						return { status: "merged", stack: nativeStack };
 					},
 				}),
-				github: fakeGithub({ listOpenPrs: async () => openPrs() }),
+				github: fakeGithub({
+					listOpenPrs: async (_repo, heads) => {
+						openPrRequests.push(heads);
+						return openPrs().filter((pr) => heads.includes(pr.headRef));
+					},
+				}),
 				acquirePublicationLock: permissiveLock(),
 				preparePr: async ({ repository, prNumber, expectedHeadSha }) => {
 					assert.equal(repository, "o/r");
@@ -61,6 +67,7 @@ describe("stack-prefix landing", () => {
 		if (result.status === "stack") assert.equal(result.outcome.status, "completed");
 		assert.deepEqual(calls, ["prepare:11", "prepare:12", "merge:12"]);
 		assert.deepEqual(jj.calls, ["abandon:trunk..feat2", "fetch"]);
+		assert.deepEqual(openPrRequests, [["feat2"], ["feat1", "feat2"], ["feat1", "feat2"]]);
 	});
 
 	it("blocks without a UI before any jj or GitHub inspection", async () => {

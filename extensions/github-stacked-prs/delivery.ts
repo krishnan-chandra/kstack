@@ -72,7 +72,12 @@ export async function planGitHubPublication(input: {
 	if (!resolved.ok) return resolved;
 	let openPrs: OpenPullRequest[];
 	try {
-		openPrs = await input.gateway.listOpenPrs(resolved.remote.repository, input.stack.repositoryRoot, input.signal);
+		openPrs = await input.gateway.listOpenPrs(
+			resolved.remote.repository,
+			input.stack.manifest.slices.map((slice) => slice.branch),
+			input.stack.repositoryRoot,
+			input.signal,
+		);
 	} catch (error) {
 		return { ok: false, error: errorMessage(error) };
 	}

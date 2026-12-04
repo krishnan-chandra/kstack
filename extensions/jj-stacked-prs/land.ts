@@ -71,7 +71,7 @@ export async function landStackThroughPullRequest(
 	const candidates: Array<{ remote: string; repository: { owner: string; repo: string } }> = [];
 	for (const remote of await jj.listRemotes(options.cwd, deps.signal)) {
 		if (!remote.github) continue;
-		const prs = await github.listOpenPrs(remote.github, options.cwd, deps.signal);
+		const prs = await github.listOpenPrs(remote.github, [options.headBookmark], options.cwd, deps.signal);
 		if (prs.some((pr) => pr.number === options.prNumber && pr.headRef === options.headBookmark)) {
 			candidates.push({ remote: remote.name, repository: remote.github });
 		}
@@ -459,7 +459,12 @@ async function mapStackPullRequests(
 		};
 	}
 	const defaultBranch = await github.getDefaultBranch(remote.github, options.cwd, deps.signal);
-	const openPrs = await github.listOpenPrs(remote.github, options.cwd, deps.signal);
+	const openPrs = await github.listOpenPrs(
+		remote.github,
+		model.slices.map((slice) => slice.bookmark),
+		options.cwd,
+		deps.signal,
+	);
 	const mapped: MappedLandSlice[] = [];
 	for (const [index, slice] of model.slices.entries()) {
 		const local = model.stack.find((commit) => commit.bookmarks.includes(slice.bookmark));
