@@ -33,6 +33,7 @@ routes do not create workstreams.
 
 | Skill | Description |
 | --- | --- |
+| [`analyze-video`](skills/analyze-video/) | Analyzes local video files, local audio files, or YouTube URLs with Google Gemini 4 Hydrogen strictly through OpenRouter (`scripts/analyze_media.ts`), usable across Kstack and standalone processes. |
 | [`create-pi-extension`](skills/create-pi-extension/) | Designs and implements Pi extensions using the installed documentation, repository patterns, lifecycle/security ground rules, and an incremental verification checklist. |
 | [`create-skill`](skills/create-skill/) | Creates, tests, and improves Pi skills: draft, headless with-skill vs baseline eval runs, grading, benchmark aggregation, a static review page, and description/trigger optimization. |
 | [`find-reviewers`](skills/find-reviewers/) | Recommends the 2–5 best pull-request reviewers for any git change by analyzing commit history, CODEOWNERS, adjacent-domain ownership, and author identities, returning a prioritized, evidence-backed list with a review order. |
@@ -404,9 +405,10 @@ node --test skills/personalize/skill.test.mjs
 node --test skills/investigation-model.test.mjs
 ```
 
-The `git-worktrees` planner and inspector are Node TypeScript CLIs:
+The `analyze-video` and `git-worktrees` helpers are Node TypeScript CLIs:
 
 ```bash
+node --test skills/analyze-video/
 node --test skills/git-worktrees/
 ```
 
